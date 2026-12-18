@@ -110,13 +110,3 @@ I did not write every part of the initial implementation myself. Some concepts, 
 
 I used AI to speed up development while keeping track of the decisions and issues throughout the process. I am continuing to study the implementation so I can explain and modify it independently.
 
-## 6. With another 4 hours
-
-1. **An evaluation set:** 30 questions with expected titles, and a script measuring
-   recall@8 so retrieval changes are measured instead of eyeballed.
-2. **Try `BAAI/bge-small-en-v1.5`** and a document layout without the title first, and
-   compare on that set.
-3. **LLM-based query parsing** (structured output) as an option, to handle misspellings
-   and negations, and compare to the rules.
-4. A similarity threshold so off-topic questions are refused before calling the LLM.
-5. Keyset pagination and a `genre` filter on `/titles`.
