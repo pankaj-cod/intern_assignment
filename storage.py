@@ -130,22 +130,45 @@ def get_known_countries(conn: sqlite3.Connection) -> list[str]:
     return [row[0] for row in conn.execute("SELECT DISTINCT country FROM title_countries")]
 
 
-def get_stats(conn: sqlite3.Connection, top_countries: int) -> dict:
-    """Total titles, counts per type, and the top-N countries by number of titles."""
+def _counts(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> list[tuple]:
+    """Run a `SELECT label, COUNT(*)` query and return [(label, count), ...]."""
+    return [(row[0], row[1]) for row in conn.execute(sql, params)]
+
+
+def get_stats(conn: sqlite3.Connection, top_n: int) -> dict:
+    """Catalogue summary: totals, per type/rating/year-added, and the top-N countries and genres."""
     total = conn.execute("SELECT COUNT(*) FROM titles").fetchone()[0]
-    by_type = {
-        row["type"]: row["n"]
-        for row in conn.execute("SELECT type, COUNT(*) AS n FROM titles GROUP BY type")
+    by_type = _counts(conn, "SELECT type, COUNT(*) FROM titles GROUP BY type")
+    by_rating = _counts(
+        conn,
+        "SELECT rating, COUNT(*) AS n FROM titles WHERE rating IS NOT NULL "
+        "GROUP BY rating ORDER BY n DESC",
+    )
+    added_by_year = _counts(
+        conn,
+        "SELECT CAST(substr(date_added, 1, 4) AS INTEGER) AS year, COUNT(*) FROM titles "
+        "WHERE date_added IS NOT NULL GROUP BY year ORDER BY year",
+    )
+    countries = _counts(
+        conn,
+        "SELECT country, COUNT(*) AS n FROM title_countries "
+        "GROUP BY country ORDER BY n DESC, country LIMIT ?",
+        (top_n,),
+    )
+    genres = _counts(
+        conn,
+        "SELECT genre, COUNT(*) AS n FROM title_genres "
+        "GROUP BY genre ORDER BY n DESC, genre LIMIT ?",
+        (top_n,),
+    )
+    return {
+        "total_titles": total,
+        "count_by_type": dict(by_type),
+        "count_by_rating": dict(by_rating),
+        "top_countries": [{"country": c, "count": n} for c, n in countries],
+        "top_genres": [{"genre": g, "count": n} for g, n in genres],
+        "titles_added_by_year": [{"year": y, "count": n} for y, n in added_by_year],
     }
-    countries = [
-        {"country": row["country"], "count": row["n"]}
-        for row in conn.execute(
-            "SELECT country, COUNT(*) AS n FROM title_countries "
-            "GROUP BY country ORDER BY n DESC, country LIMIT ?",
-            (top_countries,),
-        )
-    ]
-    return {"total_titles": total, "count_by_type": by_type, "top_countries": countries}
 
 
 def get_known_people(conn: sqlite3.Connection) -> dict[str, str]:

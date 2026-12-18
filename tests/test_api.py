@@ -48,3 +48,18 @@ def test_stats(client: TestClient) -> None:
     assert body["total_titles"] == 5
     assert body["count_by_type"] == {"Movie": 4, "TV Show": 1}
     assert body["top_countries"][0] == {"country": "India", "count": 3}
+    assert body["count_by_rating"]["NR"] == 1  # the UR row, merged
+    # One fixture title has no date_added, so the per-year counts cover 4 of the 5.
+    assert body["titles_added_by_year"] == [
+        {"year": 2018, "count": 1},
+        {"year": 2019, "count": 3},
+    ]
+
+
+def test_dashboard_page_is_served(client: TestClient) -> None:
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert client.get("/static/dashboard.js").status_code == 200
+    assert client.get("/health").json() == {"status": "ok", "qa_enabled": True}

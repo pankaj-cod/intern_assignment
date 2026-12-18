@@ -42,10 +42,23 @@ class CountryCount(BaseModel):
     count: int
 
 
+class GenreCount(BaseModel):
+    genre: str
+    count: int
+
+
+class YearCount(BaseModel):
+    year: int
+    count: int
+
+
 class Stats(BaseModel):
     total_titles: int
     count_by_type: dict[str, int]
+    count_by_rating: dict[str, int]
     top_countries: list[CountryCount]
+    top_genres: list[GenreCount]
+    titles_added_by_year: list[YearCount]
 
 
 class AskRequest(BaseModel):
@@ -69,3 +82,8 @@ class AskResponse(BaseModel):
     answer: str
     sources: list[Source]
     filters_applied: dict[str, object]
+
+
+class Health(BaseModel):
+    status: str
+    qa_enabled: bool

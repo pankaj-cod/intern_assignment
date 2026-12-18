@@ -30,7 +30,8 @@ endpoint works instead (OpenAI, or Ollama at `http://localhost:11434/v1`): set
 ```bash
 make setup     # creates .venv, installs deps, creates .env, runs ingest + builds the index
                # then put your key in .env (LLM_API_KEY=...)
-make run       # starts the API on http://127.0.0.1:8000
+make run       # starts the API + dashboard on http://127.0.0.1:8000
+make open      # (in a second terminal) opens the dashboard in your browser
 make check     # ruff + pytest
 make help      # every command
 ```
@@ -43,8 +44,22 @@ CSV / code that produces them. `make clean` deletes generated files.
 ```bash
 python ingest.py                   # CSV -> data/netflix.db, prints a cleaning report
 python -m rag.build_index          # embeds every title -> data/index/ (~30 s on CPU, first run downloads ~90 MB model)
-uvicorn api.main:app --reload      # API on http://127.0.0.1:8000, docs at /docs
+uvicorn api.main:app --reload      # dashboard at http://127.0.0.1:8000, API docs at /docs
 ```
+
+### Dashboard
+
+Open http://127.0.0.1:8000 once the server is running. It is a single static page
+(`api/static/`, plain HTML/CSS/JS, no build step) that only uses the public endpoints:
+
+- **Overview:** totals, top 10 countries, top 10 genres, titles added per year
+  (`GET /stats`). Each chart has a "Show as table" view.
+- **Ask the catalogue:** `POST /ask`. Shows the answer with clickable `[show_id]`
+  citations, the source titles, and which filters the question triggered.
+- **Browse titles:** `GET /titles` with the same filters and pagination as the API.
+  Click any row or source to see the full title (`GET /titles/{show_id}`).
+
+The header shows whether Q&A is configured (`GET /health`).
 
 Example requests:
 
@@ -68,11 +83,17 @@ provider fails it returns 502.
 
 ```bash
 make check                         # or, by hand:
-pytest                             # 16 tests, offline, ~1 s (fake embedder + fake LLM)
+pytest                             # 17 tests, offline, ~1 s (fake embedder + fake LLM)
 ruff check . && ruff format --check .
 ```
 
 ## Known limitations
+
+- **Groq's free tier rate-limits quickly.** A burst of questions gets HTTP 429; `/ask`
+  then returns 502 with "LLM rate limit reached, try again in a minute".
+- **The LLM sometimes refuses close matches.** "Korean thriller series about revenge"
+  can return "no match" because no description mentions revenge. The prompt asks it to
+  stick to facts in the entries, and that trade-off is deliberate.
 
 - **Query understanding is rule-based.** Countries, movie/show, a fixed list of genre
   keywords and 2-4 word cast/director names are detected with regex and lookups.
@@ -84,8 +105,8 @@ ruff check . && ruff format --check .
 - **No relevance threshold.** Off-topic questions still retrieve 8 titles; we rely on
   the LLM replying `NO_MATCH` and on citation checking to refuse.
 - **No conversation memory**: every `/ask` is independent.
-- **The LLM was only tested end to end against a local stand-in server**, plus unit tests
-  with a fake. Answer quality depends on the model you configure.
+- **Answer quality depends on the LLM.** It was checked by hand with `openai/gpt-oss-20b` on
+  Groq on a handful of questions, not with a proper evaluation set.
 - `release_year` for TV shows looks like the year of the latest season, not the first
   (e.g. *Arrested Development* is listed as 2019). It is stored as given.
 - The index must be rebuilt (`python -m rag.build_index`) every time `ingest.py` runs.

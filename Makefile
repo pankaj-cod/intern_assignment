@@ -10,7 +10,7 @@ HOST ?= 127.0.0.1
 PORT ?= 8000
 
 .DEFAULT_GOAL := help
-.PHONY: help install env ingest index setup run test lint format check clean clean-all
+.PHONY: help install env ingest index setup run open test lint format check clean clean-all
 
 help: ## List the available commands
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -44,8 +44,13 @@ index: install ## Embed every title into data/index/ (always reruns)
 
 setup: install env $(INDEX) ## Install, create .env, ingest and build the index
 
-run: $(INDEX) ## Start the API (default http://127.0.0.1:8000, docs at /docs)
+run: $(INDEX) ## Start the API and dashboard (default http://127.0.0.1:8000)
+	@echo "Dashboard: http://$(HOST):$(PORT)/   API docs: http://$(HOST):$(PORT)/docs"
 	$(BIN)/uvicorn api.main:app --reload --host $(HOST) --port $(PORT)
+
+open: ## Open the dashboard in your browser (run `make run` in another terminal first)
+	@if command -v open >/dev/null; then open http://$(HOST):$(PORT)/; \
+	else xdg-open http://$(HOST):$(PORT)/; fi
 
 test: install ## Run the test suite (offline, ~1 s)
 	$(BIN)/pytest

@@ -107,6 +107,8 @@ query-term stripping were added; "comedy" first included stand-up specials, whic
 the results, so it was narrowed; hallucinated citations were first only removed from
 `sources` but left in the answer text, so the marker was added.
 
+The dashboard (`api/static/`) and the Makefile were also written by Claude at my request.
+
 Parts I accepted without fully understanding at first: _(be honest, e.g. `np.argpartition`,
 the FastAPI lifespan handler, `check_same_thread=False`)_.
 

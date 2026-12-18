@@ -261,6 +261,62 @@ Tested: `make help`, `make lint`, `make test`, `make setup` (full ingest + index
 
 ---
 
+## Stage 9: Dashboard and the first real LLM run
+
+**What:** a single page served by the API at `/` (`api/static/index.html`, `dashboard.css`,
+`dashboard.js`) with three parts: an overview (stat tiles + charts), an "Ask the
+catalogue" box, and a title browser with the same filters as `GET /titles`.
+
+**Decisions:**
+- **Served by FastAPI itself** (`StaticFiles` mounted at `/static`, `GET /` returns
+  `index.html`), so `make run` gives you the dashboard with no second server, no CORS
+  setup, and no Node build step.
+- **Plain HTML/CSS/JS, no framework and no chart library.** The charts are just `<div>`s
+  whose width/height is a percentage of the largest value. Every line is explainable, and
+  there's nothing to install.
+- **The page is only a client of the public API.** It uses exactly the endpoints a user
+  of the API would, so it also works as a manual test of the API.
+- **Two API additions for it:** `/stats` gained `count_by_rating`, `top_genres` and
+  `titles_added_by_year` (the brief's fields are unchanged), and a new `GET /health`
+  tells the page whether Q&A is configured. Both have tests (17 tests now).
+- **Security:** everything from the API, including the LLM's answer, is put on the page
+  with `textContent`, never `innerHTML`. An answer or title containing `<script>` is shown
+  as text, not run. Citations are turned into buttons by splitting the answer on the
+  `[digits]` pattern, and only ids that are in `sources` become clickable.
+- **Charts:** one colour (single series, so no legend needed), thin bars with rounded
+  ends, a value at the end of each ranked bar, only the peak labelled on the per-year
+  chart (hover shows the rest), and a "Show as table" view under every chart for exact
+  numbers and screen readers. Dark mode follows the OS setting via CSS variables.
+
+**Checked with a headless Chrome script:** the page loads with no JS errors, the example
+question renders the answer, citations open the details dialog, filters + "Next" give
+"21–40 of 782" for Indian movies, the browser blocks a release year of 1800 before
+sending it, and dark mode renders correctly.
+
+**First run against the real LLM (Groq, `openai/gpt-oss-20b`):**
+- "comedy movie from India with a strong female lead" → *Tere Naal Love Ho Gaya*,
+  *Mumbai Delhi Mumbai*, *One by Two*, each with a correct citation.
+- "movies starring Shah Rukh Khan" → *Don*, *Chennai Express*, *Swades*, *Billu*,
+  *Chalte Chalte*: all really his films, thanks to the people filter.
+- "What's the capital of France?" → correctly refused.
+
+**Problems found and fixed:**
+1. **Too strict:** "Korean thriller series about revenge" got `NO_MATCH` even though
+   the retrieved titles were Korean crime thrillers (none mention revenge). I changed the
+   prompt to recommend the closest titles and say what doesn't match.
+2. **Then it made things up:** with that change it said *Bad Guys* is "often driven by
+   personal vendettas", which isn't in the description. I added a rule: "Describe a title
+   only with facts from its entry." After that it went back to `NO_MATCH` for the revenge
+   question. **Trade-off:** I chose faithful over helpful. A refusal is better than an
+   invented plot detail in a grounded Q&A system.
+3. **Markdown in answers:** the model returned `**bold**` text, which the page shows as
+   literal asterisks. The prompt now asks for plain text, one title per line.
+4. **Rate limits:** a few questions in quick succession got HTTP 429 from Groq's free tier.
+   `rag/llm.py` now turns a 429 into "LLM rate limit reached, try again in a minute"
+   (still a 502 from `/ask`) instead of a bare status code.
+
+---
+
 ## Things to learn before the interview
 
 The live round will pick random lines and ask "why is this here, what breaks if I delete
@@ -331,6 +387,17 @@ it". For each item, make sure you can explain it **without notes**.
   override: `make run PORT=9000`).
 - Each recipe line runs in its own shell, so `cd` or `source .venv/bin/activate` on one
   line doesn't carry to the next. That's why the Makefile calls `.venv/bin/python` directly.
+
+### The dashboard (front end basics)
+- `fetch()` with `async`/`await`; checking `response.ok`; sending JSON with
+  `method: "POST"` and a `Content-Type` header.
+- **`textContent` vs `innerHTML`** and why it matters for XSS, especially with LLM output.
+- DOM building: `createElement`, `append`, `replaceChildren`, `addEventListener`.
+- `URLSearchParams` and `FormData` (how the filter form becomes a query string).
+- `<dialog>` and `showModal()`. `<details>`/`<summary>`.
+- CSS variables and `@media (prefers-color-scheme: dark)`; CSS grid and flexbox.
+- FastAPI `StaticFiles` and `FileResponse`; why serving the page from the same origin
+  avoids CORS.
 
 ### Practice for the live round
 - Add a `genre` filter to `/titles` in 15 minutes (hint: `title_genres` +

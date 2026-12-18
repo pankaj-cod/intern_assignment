@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Netflix Catalogue Q&amp;A</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/dashboard.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>Netflix Catalogue Q&amp;A</h1>
+    <span id="qa-status" class="pill">checking…</span>
+    <a class="docs-link" href="/docs">API docs</a>
+  </header>
+
+  <main>
+    <!-- 1. Overview: numbers and charts from GET /stats -->
+    <section aria-labelledby="overview-title">
+      <h2 id="overview-title">Overview</h2>
+      <div id="tiles" class="tiles"></div>
+      <div class="charts">
+        <figure class="card">
+          <figcaption>Top 10 countries</figcaption>
+          <div id="chart-countries" class="hbars"></div>
+          <details><summary>Show as table</summary><table id="table-countries"></table></details>
+        </figure>
+        <figure class="card">
+          <figcaption>Top 10 genres</figcaption>
+          <div id="chart-genres" class="hbars"></div>
+          <details><summary>Show as table</summary><table id="table-genres"></table></details>
+        </figure>
+        <figure class="card wide">
+          <figcaption>Titles added to Netflix per year</figcaption>
+          <div id="chart-years" class="columns"></div>
+          <details><summary>Show as table</summary><table id="table-years"></table></details>
+        </figure>
+      </div>
+    </section>
+
+    <!-- 2. Q&A: POST /ask -->
+    <section aria-labelledby="ask-title" class="card">
+      <h2 id="ask-title">Ask the catalogue</h2>
+      <form id="ask-form">
+        <textarea id="question" rows="2" maxlength="500" required
+          placeholder="e.g. Suggest me a comedy movie from India with a strong female lead"></textarea>
+        <div class="row">
+          <div id="examples" class="examples"></div>
+          <button type="submit" id="ask-button">Ask</button>
+        </div>
+      </form>
+      <div id="ask-result" class="ask-result" hidden>
+        <div id="filters-applied" class="chips"></div>
+        <p id="answer" class="answer"></p>
+        <h3>Sources</h3>
+        <ul id="sources" class="sources"></ul>
+      </div>
+      <p id="ask-error" class="error" hidden></p>
+    </section>
+
+    <!-- 3. Browse: GET /titles with filters + pagination -->
+    <section aria-labelledby="browse-title" class="card">
+      <h2 id="browse-title">Browse titles</h2>
+      <form id="filter-form" class="filters">
+        <label>Country <input name="country" placeholder="e.g. India"></label>
+        <label>Release year <input name="release_year" type="number" min="1900" max="2100"></label>
+        <label>Type
+          <select name="type">
+            <option value="">Any</option>
+            <option>Movie</option>
+            <option>TV Show</option>
+          </select>
+        </label>
+        <label>Rating <select name="rating" id="rating-select"><option value="">Any</option></select></label>
+        <button type="submit">Search</button>
+        <button type="reset" class="secondary">Clear</button>
+      </form>
+      <p id="browse-error" class="error" hidden></p>
+      <div class="table-wrap">
+        <table class="titles">
+          <thead>
+            <tr><th>Title</th><th>Type</th><th>Year</th><th>Rating</th><th>Country</th><th>Genres</th></tr>
+          </thead>
+          <tbody id="titles-body"></tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <button id="prev-page" class="secondary">← Previous</button>
+        <span id="page-info"></span>
+        <button id="next-page" class="secondary">Next →</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- Title details: GET /titles/{show_id} -->
+  <dialog id="title-dialog">
+    <form method="dialog"><button class="close" aria-label="Close">×</button></form>
+    <div id="title-details"></div>
+  </dialog>
+
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  <script src="/static/dashboard.js"></script>
+</body>
+</html>

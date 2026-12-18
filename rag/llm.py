@@ -12,6 +12,7 @@ logger = logging.getLogger(__name__)
 
 TEMPERATURE = 0.1  # low: we want faithful summaries of the context, not creativity
 MAX_OUTPUT_TOKENS = 1024
+HTTP_TOO_MANY_REQUESTS = 429
 
 
 class LLMError(RuntimeError):
@@ -50,8 +51,11 @@ class OpenAICompatibleClient:
             )
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
-            logger.error("LLM returned %s: %s", exc.response.status_code, exc.response.text[:500])
-            raise LLMError(f"LLM provider returned HTTP {exc.response.status_code}") from exc
+            status = exc.response.status_code
+            logger.error("LLM returned %s: %s", status, exc.response.text[:500])
+            if status == HTTP_TOO_MANY_REQUESTS:  # free tiers hit this quickly
+                raise LLMError("LLM rate limit reached, try again in a minute") from exc
+            raise LLMError(f"LLM provider returned HTTP {status}") from exc
         except httpx.HTTPError as exc:
             logger.error("LLM request failed: %s", exc)
             raise LLMError("could not reach the LLM provider") from exc

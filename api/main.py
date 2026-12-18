@@ -12,10 +12,11 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 import config
-from api.schemas import AskRequest, AskResponse, Stats, Title, TitlePage, TitleType
+from api.schemas import AskRequest, AskResponse, Health, Stats, Title, TitlePage, TitleType
 from rag.llm import LLMError
 from rag.pipeline import RagPipeline
 from storage import TitleFilters, connect, get_stats, get_title, list_titles
@@ -24,7 +25,8 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
-TOP_COUNTRIES = 10
+TOP_N = 10  # countries and genres shown in /stats
+STATIC_DIR = Path(__file__).parent / "static"
 MIN_YEAR = 1900
 MAX_YEAR = 2100
 
@@ -71,6 +73,7 @@ def create_app(
         return JSONResponse(status_code=400, content={"detail": jsonable_errors(exc)})
 
     register_routes(app)
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app
 
 
@@ -93,6 +96,16 @@ Db = Annotated[sqlite3.Connection, Depends(get_db)]
 
 def register_routes(app: FastAPI) -> None:
     """Attach every endpoint to the app."""
+
+    @app.get("/", include_in_schema=False)
+    def dashboard() -> FileResponse:
+        """The dashboard page; it only calls the JSON endpoints below, like any other client."""
+        return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/health", response_model=Health)
+    def health(request: Request) -> Health:
+        """Liveness check, and whether /ask is configured (used by the dashboard header)."""
+        return Health(status="ok", qa_enabled=request.app.state.pipeline is not None)
 
     @app.get("/titles", response_model=TitlePage)
     def titles(
@@ -124,8 +137,8 @@ def register_routes(app: FastAPI) -> None:
 
     @app.get("/stats", response_model=Stats)
     def stats(db: Db) -> dict:
-        """Total titles, count per type, and the top 10 countries."""
-        return get_stats(db, TOP_COUNTRIES)
+        """Totals, counts per type/rating/year added, and the top 10 countries and genres."""
+        return get_stats(db, TOP_N)
 
     @app.post("/ask", response_model=AskResponse)
     def ask(db: Db, body: AskRequest, request: Request) -> AskResponse:
