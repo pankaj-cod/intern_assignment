@@ -1,409 +1,541 @@
-# Build journal
+# Build Journal
 
-A chronological log of how this project was built: each stage, the problems hit, what
-was tried, and why the final design looks the way it does. NOTES.md is the short,
-polished answer to the assignment questions; this file is the long version.
+This journal records how the project was developed, the problems encountered, the approaches tried, and the reasons behind important decisions.
 
----
-
-## Stage 0: Reading the brief
-
-**Requirements pulled from README.md and STANDARDS.md:**
-- `ingest.py` → `data/netflix.db`, with a printed summary report.
-- FastAPI: `GET /titles` (filters + pagination), `GET /titles/{show_id}`, `GET /stats`.
-- `POST /ask`: RAG answer + the `show_id`s it is based on. *Hallucinated answers without
-  sources are penalised heavily*, so citation checking became a core requirement.
-- STANDARDS: type hints on every function, docstrings, `logging` not `print` (except the
-  ingest summary), ruff, sorted imports, functions under ~50 lines, named constants,
-  config from env vars, no swallowed exceptions, **400 for bad input** (FastAPI returns
-  422 by default, so this needs a custom handler), at least 5 real tests, pinned
-  `requirements.txt` that works on a clean Python 3.10+.
-
-**Decision: target Python 3.10.** The standard says "3.10+", so everything was tested in
-a 3.10 virtualenv. That ruled out pandas 3.x (needs 3.11+), so pandas is pinned to 2.3.3.
+`NOTES.md` contains the shorter answers to the assignment questions. This file provides a more detailed record of the development process.
 
 ---
 
-## Stage 1: Exploring the data
+## Stage 0: Understanding the assignment
 
-Before writing any cleaning code, I profiled the CSV with pandas, reading every column as
-a string (`dtype=str, keep_default_na=False`) so pandas couldn't hide problems by
-converting things to `NaN` or floats.
+I started by going through `README.md` and `STANDARDS.md` to understand the requirements.
 
-Findings:
-- 6,234 rows, 12 columns. No duplicate `show_id`.
-- **640 `date_added` values start with a space** (`" January 1, 2019"`). Easy to miss: they
-  look fine when printed.
-- **2 titles and 3 descriptions contain non-breaking spaces (`\xa0`)**, e.g.
-  `"Consequences\xa0"`. `str.strip()` in Python does strip `\xa0`, but SQL `=` won't
-  match it, so normalise on the way in.
-- **3 countries end with a trailing comma** (`"Poland,"`), which would create an
-  empty country if split naively.
-- **Exact duplicate:** *Sarkar* appears twice with different `show_id`s, all other columns
-  identical.
-- **Near-duplicates that are NOT errors:** language versions (*Petta* / *Petta (Telugu
-  Version)*), seasons with the same title (*Kakegurui* ×2, different descriptions).
-- **9 titles were "added" before their release year.** Looking at them (*Arrested
-  Development* 2019, added 2018; *Sense8* 2018, added 2016) the pattern suggests that for
-  TV shows `release_year` is the year of the **latest season**. Not fixable without
-  outside data, so flagged, not changed.
-- Missing values: director 1,969, cast 570, country 476, date_added 11, rating 10.
-- `UR` (7) and `NR` (218) both mean unrated.
-- `duration` is `"N min"` for every movie and `"N Season(s)"` for every TV show; no
-  mismatches.
-- Historical countries: *West Germany*, *East Germany*, *Soviet Union*.
-- Cast has single-word names such as *Common*, *Helen*, *Rekha* (this mattered later).
+The main requirements were:
+
+- Build an ingestion script (`ingest.py`) that processes the Netflix CSV and creates `data/netflix.db`.
+- Create FastAPI endpoints for listing titles, viewing individual titles and retrieving statistics.
+- Build a `/ask` endpoint that answers natural-language questions using RAG and provides the IDs of the titles used.
+- Follow the coding standards, including type hints, docstrings, logging, input validation, error handling and at least five meaningful tests.
+- Make sure the project works with Python 3.10 or later.
+
+**Decision: Python 3.10**
+
+I chose Python 3.10 as the target version because it was the minimum version required by the assignment. This also affected the pandas version, so I pinned pandas to 2.3.3.
 
 ---
 
-## Stage 2: Ingestion (`ingest.py`)
+## Stage 1: Understanding the dataset
 
-**Design:** a pipeline of small functions, each taking a DataFrame and an `IngestReport`,
-each doing one thing: `load_csv → normalise_whitespace → drop_invalid_rows →
-drop_content_duplicates → parse_date_added → parse_duration → normalise_ratings →
-flag_anomalies → build_tables → write_database → print_report`. That keeps each function
-short (STANDARDS: one responsibility) and testable on a tiny CSV.
+Before writing the ingestion code, I explored the CSV using pandas. I read every column as a string to avoid unwanted automatic conversions.
 
-**Decisions:**
-- **Drop vs fix vs flag.** Drop only rows that are unusable (no id, no title, unknown
-  type, impossible year, exact duplicate). Fix things with an unambiguous right answer
-  (whitespace, date format, trailing commas, UR→NR). Flag anything where I'd be guessing
-  (added-before-release).
-- **Missing values become `NULL`, not `""` or `"Unknown"`.** `NULL` means "we don't know"
-  in SQL; `"Unknown"` would show up as a country in `/stats`.
-- **Drop rule counting:** a row failing several rules is counted once, under its first
-  failing rule, so the report's numbers add up.
-- **Schema written by hand** (`SCHEMA_SQL`) with `CHECK` constraints and indexes, then
-  pandas `to_sql(if_exists="append")` inserts into it. If pandas created the tables
-  itself, you'd lose types, constraints and indexes.
-- **Re-runnable:** the schema starts with `DROP TABLE IF EXISTS`, so running ingest twice
-  gives the same DB.
+Some important findings:
 
-**Problem:** I first wrote a no-op line in `parse_duration`
-(`replace({"season": "season", "min": "min"})`). I spotted it on review and removed it.
-**Problem:** ruff's `B905` flagged `zip()` without `strict=`. Using `strict=True` makes it
-raise if the two columns ever had different lengths instead of silently truncating.
+- The dataset contained 6,234 rows and 12 columns.
+- There were no duplicate `show_id` values.
+- 640 `date_added` values had extra spaces at the beginning.
+- Some titles and descriptions contained non-breaking spaces, which needed cleaning.
+- Three country values had trailing commas.
+- *Sarkar* appeared twice with different IDs but identical information.
+- Some similar-looking entries were actually different versions or seasons, so they were not removed.
+- Nine titles had a release year later than their added date. This appeared to be related to how Netflix records the latest season of a TV show. I flagged these rather than changing the data without evidence.
+- Several columns had missing values, especially director, cast and country.
+- `UR` and `NR` both represented unrated content.
+- Movie durations were stored in minutes, while TV show durations were stored in seasons.
 
-Result: 6,234 read, 6,233 written, 1 dropped (Sarkar), 44,304 cast rows, 13,667 genre
-rows, 7,178 country rows, 4,850 director rows.
+I also noticed historical country names such as West Germany and the Soviet Union.
+
+**Main takeaway:** It was important to understand the dataset before cleaning it. Some unusual values were actual data issues, while others were valid entries.
 
 ---
 
-## Stage 3: The API (`api/`, `storage.py`)
+## Stage 2: Data ingestion (`ingest.py`)
 
-**Layering:**
-- `storage.py`: every SQL query, as plain functions taking a `sqlite3.Connection`.
-  Shared by the API and the RAG code, so no SQL lives in route handlers.
-- `api/schemas.py`: pydantic models = the API contract + input validation.
-- `api/main.py`: the app factory (`create_app`) and routes.
+I organised the ingestion process into smaller functions. Each function handles one task, making the code easier to test and maintain.
 
-**Decisions:**
-- **App factory.** `create_app(db_path, pipeline)` lets tests build an app pointing at a
-  temporary DB with a fake RAG pipeline. The module-level `app` is the real one for uvicorn.
-- **One read-only connection per request** via a FastAPI dependency with `yield`, closed
-  in `finally`. `mode=ro` in the SQLite URI means the API physically cannot write.
-- **`check_same_thread=False`:** FastAPI runs sync dependencies and sync endpoints in a
-  thread pool, and they may not be on the same thread. Safe here because each connection
-  is used by one request only.
-- **400 instead of 422:** a `RequestValidationError` handler converts FastAPI's 422 into
-  400 as STANDARDS asks.
-- **No N+1 queries:** a page of 20 titles loads its countries/cast/etc. with one
-  `WHERE show_id IN (...)` query per child table (4 queries), not 80.
-- **Stable pagination:** `ORDER BY release_year DESC, title, show_id`. `show_id` is the
-  tie-breaker; without a unique last key, rows with equal values can swap between pages.
-- **`type` is a Python builtin**, so the query parameter is named `title_type` in code
-  and exposed as `type` via `Query(alias="type")`.
-- **Parameterised SQL everywhere.** The only f-string SQL inserts table/column names that
-  come from our own constants, never from the user.
-- Country and rating filters are case-insensitive (`COLLATE NOCASE`).
+The pipeline covers:
 
----
+1. Loading the CSV.
+2. Cleaning whitespace.
+3. Removing invalid rows.
+4. Removing exact duplicates.
+5. Processing dates and durations.
+6. Standardising ratings.
+7. Identifying unusual records.
+8. Creating database tables.
+9. Writing the cleaned data to SQLite.
+10. Printing a summary report.
 
-## Stage 4: RAG, first version
+**Important decisions:**
 
-- **What to embed:** one document per title, since descriptions are ~145 characters and
-  there's nothing to chunk. Text = title, type, year, genres, country, director, top 5
-  cast, description.
-- **Embedding model:** `all-MiniLM-L6-v2`: small (90 MB), CPU-friendly, standard baseline.
-- **Vector store:** numpy matrix + dot product (vectors are L2-normalised, so dot product
-  = cosine similarity). `np.argpartition` gets the top k in O(n) instead of sorting all
-  6k scores.
-- **Index saved as** `vectors.npy` + `meta.json` (ids + model name). On load, the pipeline
-  refuses to start if the index was built with a different model than the embedder:
-  vectors from two models are not comparable, and the failure would otherwise be silent
-  (just bad results).
-- **LLM:** Groq through its OpenAI-compatible API, called with plain `httpx` (no SDK) so
-  every request field is visible. Model `openai/gpt-oss-20b`. **Problem found:**
-  `llama-3.3-70b-versatile`, the model most tutorials use, was retired by Groq in August
-  2026, so I checked Groq's current model list instead of trusting memory.
-- **Prompt:** each retrieved title in the context is tagged `[show_id]`; the system prompt
-  says to use only those entries, cite `[show_id]` after every title, and reply `NO_MATCH`
-  if nothing fits. Temperature 0.1.
-- **Citation verification in code:** parse `[digits]` from the answer, keep only ids that
-  were actually retrieved. The prompt *asks* for grounding; the code *enforces* it.
+- **Removing or correcting data:** I removed records that could not be used, such as rows without IDs or titles. I corrected values when the intended value was clear, such as extra spaces and trailing commas. Uncertain cases were flagged instead of being changed.
+- **Handling missing values:** Missing values were stored as SQL `NULL` rather than empty strings or `"Unknown"`. This prevents missing values from appearing as actual categories in statistics.
+- **Duplicate counting:** If a row failed multiple checks, it was counted only once under the first rule it failed.
+- **Database schema:** I defined the SQLite schema manually using SQL so that I could add proper data types, constraints and indexes. Pandas was then used to insert the data.
+- **Repeatable ingestion:** The script recreates the tables when run again, so repeated runs produce a consistent database.
 
-**Environment problem:** the sandbox's network blocked `huggingface.co` and its CDN, so
-the model couldn't download at first. All tests were written to use a fake embedder (bag
-of hashed words) and a fake LLM, so the test suite never needs a network or a model. That
-also makes the tests run in ~1 s.
+**Problems encountered:**
+
+- I initially had an unnecessary replacement operation in `parse_duration`. I removed it after reviewing the function.
+- Ruff flagged a `zip()` operation that did not specify `strict`. I added `strict=True` so that mismatched input lengths would raise an error rather than silently ignoring extra values.
+
+**Final result:**
+
+- 6,234 rows read.
+- 6,233 rows inserted.
+- 1 duplicate removed.
+- 44,304 cast records.
+- 13,667 genre records.
+- 7,178 country records.
+- 4,850 director records.
 
 ---
 
-## Stage 5: RAG, testing retrieval and finding out pure vector search isn't enough
+## Stage 3: Building the API (`api/`, `storage.py`)
 
-With the real model, I printed the top 6 hits for a set of probe questions. Problems:
+I separated the API into different layers to keep database operations, validation and HTTP routes organised.
 
-| Question | Top hit | Problem |
-|---|---|---|
-| movies starring Shah Rukh Khan | *Rukh* | matched the word in the title, not the cast |
-| korean thriller series about revenge | *Revenge* (not Korean), then *A Korean Odyssey* (a romance) | surface words beat meaning |
-| comedy movie from India with a strong female lead | *Queens of Comedy* (a TV show, no country) | ignored "movie" and "India" |
-| What's the capital of France? | *Paris Is Us* (score 0.40) | off-topic questions still return results |
+- `storage.py`: Contains the SQL queries and database operations.
+- `api/schemas.py`: Defines Pydantic models and validates API inputs and outputs.
+- `api/main.py`: Contains the FastAPI application and its endpoints.
 
-**Lesson:** embeddings capture topic and "vibe" but are weak on hard facts like country,
-type and names, and a small model leans heavily on literal word overlap.
+**Important decisions:**
 
-**Fix 1: rule-based pre-filter (`rag/query_parser.py`).** Detect:
-- countries by name and by demonym (`indian → India`, `korean → South Korea`). Left out on
-  purpose: `us` ("suggest us a film") and `english` (a language, not a country).
-- movie vs TV show (only if exactly one is mentioned).
-- genre keywords mapped to catalogue genres (`comedy → Comedies, TV Comedies`). Several
-  keywords must all match ("romantic comedy" = romance AND comedy).
-- cast/director names by looking up 2-4 word n-grams of the question in a dictionary of
-  all ~27k names. **Single-word names are skipped**: *Common* is a cast member, and
-  "common" is an ordinary word.
-
-These become sets of allowed `show_id`s, intersected, then passed to the vector search.
-
-**Fix 2: filter relaxation.** "scary movie for kids" means horror AND kids, which matches
-almost nothing. If the filters leave fewer than 3 titles, drop genre first (the fuzziest
-rule), then everything. `filters_applied` in the response shows what was actually used,
-which helps a lot when debugging.
-
-**Fix 3: strip filtered words before embedding.** Even with the Korean filter on, "Korean"
-in the query made *A Korean Odyssey* win on the word alone. Since the filter already
-enforces the country, the word is removed from the text that gets embedded. Before/after
-for "korean thriller series about revenge":
-- before: A Korean Odyssey, The K2, Arthdal Chronicles, Immortal Classic, ...
-- after: Possessed, Secret Affair, Bad Guys, Prison Playbook, ..., Stranger (crime/thriller shows)
-
-**Problem:** "comedy" initially also mapped to Stand-Up Comedy, so "comedy movie with a
-strong female lead" returned only stand-up specials. Narrowed "comedy" to
-Comedies/TV Comedies; "stand-up" has its own keyword.
-
-**Problem:** the system-prompt example citation was a real film (*Dangal*) with a made-up
-id. Replaced with "Some Title [12345678]", because a model could copy a real title from an
-example.
+- **App factory:** I used `create_app()` so that tests can create an application with a temporary database and a fake RAG pipeline. The main application uses the actual database and pipeline.
+- **Database connections:** Each request gets its own read-only SQLite connection, which is closed after the request finishes.
+- **Thread handling:** I used `check_same_thread=False` because FastAPI may execute synchronous functions in different worker threads. Each connection is used by one request at a time.
+- **Validation errors:** FastAPI normally returns status code 422 for invalid input. The assignment required 400, so I added a custom exception handler.
+- **Avoiding unnecessary queries:** Instead of fetching related information separately for every title, I used batch queries to retrieve cast, countries and other details for an entire page.
+- **Pagination:** Results are sorted by release year, title and show ID. The show ID provides a consistent final sorting condition, preventing records from randomly changing positions between pages.
+- **SQL safety:** User inputs are passed through parameterised SQL queries to reduce SQL injection risks.
+- **Filtering:** Country and rating filters support case-insensitive matching.
 
 ---
 
-## Stage 6: End-to-end check
+## Stage 4: Building the first RAG version
 
-No Groq key was available in the build environment, so I ran a tiny local fake
-OpenAI-compatible server that answers by citing the first two titles in the prompt **plus
-one invented title** (`Sholay [11111111]`). Running the real API against it checked the
-whole path: HTTP client, JSON parsing, citation verification.
+The first version focused on creating embeddings, searching for relevant titles and generating answers using an LLM.
 
-**Problem found:** the invented id was correctly left out of `sources`, but the text
-"Sholay [11111111]" was still in the answer, so a user would read a hallucinated
-recommendation with an id that looks real. **Fix:** hallucinated ids in the answer are
-replaced with `[not in catalogue - unverified]`, and there is a test for it.
+**Embedding approach:**
 
-Checked by hand: `/titles` filters and pagination, `limit=500` → 400 with a clear message,
-`/stats`, `/titles/{id}`, `/ask` (503 when no key is set).
+I created one document for each title because the descriptions were relatively short and did not need to be divided into smaller chunks.
 
-Measured: index build ~32 s on 4 CPU cores; vector search ~1.3 ms unfiltered, ~0.3 ms
-with a filter; index size 9.5 MB.
+Each document included:
 
----
+- Title and content type.
+- Release year.
+- Genres and country.
+- Director and selected cast members.
+- Description.
 
-## Stage 7: Tests and checking they test something
+I used `all-MiniLM-L6-v2` as the embedding model because it is relatively small and can run on a CPU.
 
-16 tests in `tests/`, all offline:
-- ingest: drops no-title rows and exact duplicates; splits multi-value fields and removes
-  trailing-comma blanks; normalises dates, durations, ratings; missing stays NULL.
-- API: country filter is exact and case-insensitive (Niger ≠ Nigeria); filters combine;
-  pagination has no overlaps or gaps; bad params give 400; 404 for unknown id; stats.
-- RAG: every source was in the prompt; hallucinated ids are dropped and marked; country
-  and type in the question filter retrieval; filter relaxation; blank question gives
-  400; parser extracts constraints and skips one-word names.
+**Vector search:**
 
-**Mutation check:** I deliberately broke the code (country filter changed to `LIKE`,
-citation check removed) and confirmed the matching tests fail. A test that still passes
-on broken code is testing nothing.
+I used a NumPy matrix to store embeddings and calculate similarity scores. The vectors are normalised, so their dot product gives cosine similarity.
 
-Final: `pytest` 16 passed, `ruff check` and `ruff format --check` clean; a fresh copy of
-the files in a new Python 3.10 venv with `pip install -r requirements.txt` runs ingest
-and tests successfully.
+I used `np.argpartition` to find the top results without sorting every score.
 
----
+The generated index is saved as `vectors.npy`, with supporting information stored in `meta.json`.
 
-## Stage 8: Makefile
+I also added a check to make sure the index and the embedding model use the same model. Otherwise, the similarity results would not be reliable.
 
-Added a `Makefile` so the project runs with one command (`make setup`, then `make run`)
-instead of remembering four. Decisions:
-- **Everything runs from `.venv/bin/...`**, so make never uses system Python by accident,
-  and nobody has to remember to activate the venv.
-- **A stamp file (`.venv/.installed`)** depends on `requirements.txt`, so `pip install`
-  only reruns when the pinned versions change.
-- **The DB and the index are real file targets.** `data/netflix.db` depends on the CSV and
-  `ingest.py`; `data/index/vectors.npy` depends on the DB and `rag/documents.py`. So
-  `make run` rebuilds them only when they're missing or out of date. Running `make setup`
-  twice does nothing the second time. `make ingest` / `make index` force a rebuild.
-- **`make env` never overwrites an existing `.env`**, because that would wipe your API key.
-- `make clean` removes generated files but keeps `.venv` and `.env`; `make clean-all`
-  also removes `.venv`.
-- `make help` reads the `## comments` after each target, so the help text can't drift
-  away from the targets.
+**LLM integration:**
 
-Tested: `make help`, `make lint`, `make test`, `make setup` (full ingest + index build),
-`make setup` again (no rebuild), `make -n run`, `make clean`.
+I connected Groq through its OpenAI-compatible API using `httpx`, without adding another SDK dependency.
+
+The model used was `openai/gpt-oss-20b`.
+
+I initially considered using `llama-3.3-70b-versatile`, but found that it had been retired by Groq. I checked the available models and selected an alternative.
+
+**Prompt and citations:**
+
+Each retrieved title is provided to the LLM with its `show_id`.
+
+The prompt instructs the model to:
+
+- Use only the provided catalogue information.
+- Include the relevant show IDs in its answers.
+- Return `NO_MATCH` when no suitable result is available.
+
+I also added citation verification in the code. The system checks whether the IDs mentioned in the answer were actually retrieved. This is important because prompt instructions alone cannot guarantee that an LLM will always produce valid citations.
+
+**Testing without internet access:**
+
+The development environment initially could not download the embedding model from Hugging Face.
+
+To avoid depending on external services during testing, I created fake embedding and LLM implementations. This allowed the tests to run offline and complete in approximately one second.
 
 ---
 
-## Stage 9: Dashboard and the first real LLM run
+## Stage 5: Improving retrieval quality
 
-**What:** a single page served by the API at `/` (`api/static/index.html`, `dashboard.css`,
-`dashboard.js`) with three parts: an overview (stat tiles + charts), an "Ask the
-catalogue" box, and a title browser with the same filters as `GET /titles`.
+After building the first version, I tested it with different questions and examined the top six retrieved results.
 
-**Decisions:**
-- **Served by FastAPI itself** (`StaticFiles` mounted at `/static`, `GET /` returns
-  `index.html`), so `make run` gives you the dashboard with no second server, no CORS
-  setup, and no Node build step.
-- **Plain HTML/CSS/JS, no framework and no chart library.** The charts are just `<div>`s
-  whose width/height is a percentage of the largest value. Every line is explainable, and
-  there's nothing to install.
-- **The page is only a client of the public API.** It uses exactly the endpoints a user
-  of the API would, so it also works as a manual test of the API.
-- **Two API additions for it:** `/stats` gained `count_by_rating`, `top_genres` and
-  `titles_added_by_year` (the brief's fields are unchanged), and a new `GET /health`
-  tells the page whether Q&A is configured. Both have tests (17 tests now).
-- **Security:** everything from the API, including the LLM's answer, is put on the page
-  with `textContent`, never `innerHTML`. An answer or title containing `<script>` is shown
-  as text, not run. Citations are turned into buttons by splitting the answer on the
-  `[digits]` pattern, and only ids that are in `sources` become clickable.
-- **Charts:** one colour (single series, so no legend needed), thin bars with rounded
-  ends, a value at the end of each ranked bar, only the peak labelled on the per-year
-  chart (hover shows the rest), and a "Show as table" view under every chart for exact
-  numbers and screen readers. Dark mode follows the OS setting via CSS variables.
+I noticed that pure vector search was not giving sufficiently relevant results.
 
-**Checked with a headless Chrome script:** the page loads with no JS errors, the example
-question renders the answer, citations open the details dialog, filters + "Next" give
-"21–40 of 782" for Indian movies, the browser blocks a release year of 1800 before
-sending it, and dark mode renders correctly.
+Some examples:
 
-**First run against the real LLM (Groq, `openai/gpt-oss-20b`):**
-- "comedy movie from India with a strong female lead" → *Tere Naal Love Ho Gaya*,
-  *Mumbai Delhi Mumbai*, *One by Two*, each with a correct citation.
-- "movies starring Shah Rukh Khan" → *Don*, *Chennai Express*, *Swades*, *Billu*,
-  *Chalte Chalte*: all really his films, thanks to the people filter.
-- "What's the capital of France?" → correctly refused.
+| Question | Problem observed |
+|---|---|
+| Movies starring Shah Rukh Khan | Returned *Rukh* because of a word match in the title. |
+| Korean thriller series about revenge | Returned unrelated Korean titles and titles that did not match the requested genre. |
+| Indian comedy movie with a strong female lead | Returned a TV show instead of a movie. |
+| What's the capital of France? | Returned *Paris Is Us* even though the question was unrelated to the catalogue. |
 
-**Problems found and fixed:**
-1. **Too strict:** "Korean thriller series about revenge" got `NO_MATCH` even though
-   the retrieved titles were Korean crime thrillers (none mention revenge). I changed the
-   prompt to recommend the closest titles and say what doesn't match.
-2. **Then it made things up:** with that change it said *Bad Guys* is "often driven by
-   personal vendettas", which isn't in the description. I added a rule: "Describe a title
-   only with facts from its entry." After that it went back to `NO_MATCH` for the revenge
-   question. **Trade-off:** I chose faithful over helpful. A refusal is better than an
-   invented plot detail in a grounded Q&A system.
-3. **Markdown in answers:** the model returned `**bold**` text, which the page shows as
-   literal asterisks. The prompt now asks for plain text, one title per line.
-4. **Rate limits:** a few questions in quick succession got HTTP 429 from Groq's free tier.
-   `rag/llm.py` now turns a 429 into "LLM rate limit reached, try again in a minute"
-   (still a 502 from `/ask`) instead of a bare status code.
+**What I learned:**
+
+Vector search is useful for finding similar content, but it does not always handle specific requirements such as country, content type, genre or people correctly.
+
+I made three main changes.
+
+### 1. Added rule-based filtering
+
+I added a query parser in `rag/query_parser.py` to identify specific requirements from the user's question.
+
+It looks for:
+
+- Countries and common demonyms, such as Indian → India and Korean → South Korea.
+- Whether the user wants a movie or a TV show.
+- Genre keywords, such as comedy and romance.
+- Cast and director names by matching phrases against the catalogue's names.
+
+I avoided matching single-word names because words such as "Common" could be mistaken for ordinary words in a question.
+
+The parser converts these requirements into allowed `show_id` values. These are then combined and passed to the vector search.
+
+### 2. Added filter relaxation
+
+Sometimes applying every filter together produces very few results.
+
+For example, a request for a scary movie for kids may be too restrictive.
+
+To handle this, I added filter relaxation. If fewer than three titles remain, the system first removes the genre filter and then relaxes other filters if necessary.
+
+The response also includes `filters_applied`, making it easier to understand which filters were actually used.
+
+### 3. Removed filtered terms before embedding
+
+I noticed that even after applying a country filter, words such as "Korean" could still influence vector similarity.
+
+For example, *A Korean Odyssey* could rank highly simply because the word Korean appeared in its title.
+
+Since the country filter already handled that requirement, I removed the filtered country term before generating the query embedding.
+
+This improved the results for questions such as Korean thriller series about revenge.
+
+**Another issue: Comedy searches**
+
+Initially, the word comedy also matched stand-up specials. This caused some comedy movie searches to return stand-up content.
+
+I narrowed the mapping so that "comedy" matches Comedies and TV Comedies, while "stand-up" has its own keyword.
+
+**Prompt improvement:**
+
+I also noticed that the example citation in the original prompt used a real movie title with a made-up ID. I replaced it with a generic example to reduce the chance of the model copying an incorrect title and ID.
 
 ---
 
-## Things to learn before the interview
+## Stage 6: End-to-end testing
 
-The live round will pick random lines and ask "why is this here, what breaks if I delete
-it". For each item, make sure you can explain it **without notes**.
+I did not have a Groq API key available in the development environment, so I created a small local server that behaved like an OpenAI-compatible LLM endpoint.
 
-### Python and pandas
-- `dtype=str, keep_default_na=False` in `read_csv`: what pandas does without them (empty
-  strings become NaN, `show_id` becomes an int).
-- `Series.str` methods, `.where()`, `.isin()`, boolean masks, `&` / `|` / `~` on masks.
-- `df.duplicated(subset=..., keep="first")`.
-- `pd.to_datetime(format=..., errors="coerce")`: what `coerce` does.
-- `@dataclass`, `field(default_factory=Counter)` and **why a mutable default can't be
-  `= Counter()`** (shared between instances).
-- `typing.Protocol`: structural typing. Why `FakeEmbedder` works without inheriting anything.
-- `functools.reduce(set.intersection, ...)`, set operators `|` and `&`.
-- `zip(..., strict=True)`.
-- `contextlib.closing` and **why `with sqlite3.connect() as conn` does not close the
-  connection** (it only commits or rolls back).
+It returned some valid titles along with one deliberately invented title: `Sholay [11111111]`.
 
-### SQL and SQLite
-- Normalisation and junction tables: why `title_countries` instead of a comma string.
-- `EXISTS (subquery)` vs `JOIN` for filtering (EXISTS doesn't duplicate rows when a title
-  has several countries).
-- Indexes: what `idx_countries_country` speeds up. Use `EXPLAIN QUERY PLAN`.
-- `COLLATE NOCASE`. Parameterised queries (`?`) and SQL injection.
-- `LIMIT/OFFSET` pagination vs keyset pagination; why the ORDER BY needs a unique tie-breaker.
-- Read-only URI `file:...?mode=ro`, `check_same_thread`.
+This helped test the complete API flow, including HTTP requests, response parsing and citation checking.
 
-### FastAPI
-- Dependency injection with `Depends`, and `yield` dependencies (`get_db`).
-- `Annotated[int, Query(ge=1, le=100)]`; `Query(alias="type")`.
-- pydantic models, `response_model`, `field_validator`.
-- Exception handlers (`RequestValidationError` → 400). `HTTPException`.
-- `lifespan` startup/shutdown; `app.state`.
-- Sync (`def`) vs async (`async def`) endpoints: which one runs in a thread pool and why
-  that matters for blocking work (SQLite, an HTTP call to the LLM).
-- `TestClient`, and why the tests use `with TestClient(app)` (it runs the lifespan).
+**Problem discovered:**
 
-### RAG and embeddings
-- What an embedding is; cosine similarity; **why normalised vectors make dot product =
-  cosine**.
-- Why the same model must embed documents and queries.
-- `np.argpartition` vs `np.argsort`.
-- Chunking: when you need it (long documents) and why we don't here.
-- Bi-encoder (what we use) vs cross-encoder re-ranker.
-- Hybrid search: metadata pre-filtering vs post-filtering; BM25/keyword search vs dense.
-- Hallucination and grounding: prompt instructions vs enforcing citations in code.
-- Temperature; system vs user message; why context goes before the question.
-- Evaluation: recall@k, precision@k, and how you'd build a small labelled eval set.
-- What breaks at scale: ANN indexes (HNSW, IVF), FAISS, pgvector, metadata filtering.
+The system correctly removed the invented ID from the sources list, but the text of the answer still contained the invented recommendation.
 
-### HTTP and errors
-- Status codes used here: 200, 400, 404, 502 (upstream LLM failed), 503 (feature not
-  configured), and why 502 vs 503.
-- `raise ... from exc` (exception chaining). Why `except Exception: pass` is banned.
-- Timeouts on outbound HTTP calls.
+This meant users could still see an unsupported title.
 
-### Testing
-- pytest fixtures, `tmp_path`, `conftest.py`, fixtures depending on fixtures.
-- Fakes vs mocks; why dependency injection makes the RAG pipeline testable.
-- Mutation testing idea: break the code, make sure a test fails.
+**Fix:**
 
-### Make
-- Targets, prerequisites, and how make decides something is out of date (file timestamps).
-- `.PHONY` targets: what goes wrong without it if a file called `test` exists.
-- Recipes must be indented with a **tab**, not spaces.
-- `$@` (the target name), `$$` (a literal `$` for the shell), `?=` (default you can
-  override: `make run PORT=9000`).
-- Each recipe line runs in its own shell, so `cd` or `source .venv/bin/activate` on one
-  line doesn't carry to the next. That's why the Makefile calls `.venv/bin/python` directly.
+I added a check that replaces unsupported IDs in the answer with `[not in catalogue - unverified]`.
 
-### The dashboard (front end basics)
-- `fetch()` with `async`/`await`; checking `response.ok`; sending JSON with
-  `method: "POST"` and a `Content-Type` header.
-- **`textContent` vs `innerHTML`** and why it matters for XSS, especially with LLM output.
-- DOM building: `createElement`, `append`, `replaceChildren`, `addEventListener`.
-- `URLSearchParams` and `FormData` (how the filter form becomes a query string).
-- `<dialog>` and `showModal()`. `<details>`/`<summary>`.
-- CSS variables and `@media (prefers-color-scheme: dark)`; CSS grid and flexbox.
-- FastAPI `StaticFiles` and `FileResponse`; why serving the page from the same origin
-  avoids CORS.
+I also added a test to make sure this behaviour works.
 
-### Practice for the live round
-- Add a `genre` filter to `/titles` in 15 minutes (hint: `title_genres` +
-  `EXISTS`, same as country).
-- Add a `min_duration`/`max_duration` filter for movies.
-- Return 404 vs empty list: when each is right.
-- Explain every line of `rag/pipeline.py::_candidate_ids` and `rag/index.py::search`.
-- Debugging drill: read a traceback bottom-up, reproduce with the smallest input, check
-  assumptions with a `print`/debugger, fix, add a test.
+I manually checked:
+
+- `/titles` filters and pagination.
+- Invalid pagination limits returning 400.
+- `/stats`.
+- `/titles/{id}`.
+- `/ask` returning 503 when no API key is configured.
+
+**Performance measurements:**
+
+- Index creation: approximately 32 seconds on 4 CPU cores.
+- Vector search without filters: approximately 1.3 ms.
+- Vector search with a filter: approximately 0.3 ms.
+- Index size: approximately 9.5 MB.
+
+---
+
+## Stage 7: Tests and code quality
+
+I created 16 offline tests covering the ingestion process, API and RAG pipeline.
+
+**Ingestion tests:**
+
+- Removing rows without titles and exact duplicates.
+- Splitting multiple values into separate records.
+- Removing empty values caused by trailing commas.
+- Normalising dates, durations and ratings.
+- Keeping missing values as `NULL`.
+
+**API tests:**
+
+- Exact and case-insensitive country filtering.
+- Combining multiple filters.
+- Pagination without overlapping or missing results.
+- Invalid parameters returning 400.
+- Unknown IDs returning 404.
+- Correct statistics.
+
+**RAG tests:**
+
+- Making sure sources were included in the prompt.
+- Removing and marking unsupported citations.
+- Filtering by country and content type.
+- Filter relaxation.
+- Handling blank questions.
+- Extracting query requirements and avoiding single-word name matches.
+
+**Checking whether the tests were meaningful:**
+
+I deliberately changed some code to introduce bugs, such as replacing exact country filtering with `LIKE` and removing citation verification.
+
+I then ran the tests to confirm that they failed.
+
+This helped verify that the tests were actually checking the expected behaviour.
+
+**Final checks:**
+
+- All 16 tests passed.
+- `ruff check` passed.
+- `ruff format --check` passed.
+- A fresh Python 3.10 virtual environment successfully installed the pinned dependencies, ran ingestion and passed the tests.
+
+---
+
+## Stage 8: Adding the Makefile
+
+I added a Makefile to make common project commands easier to run.
+
+The main commands include:
+
+- `make setup`
+- `make run`
+- `make ingest`
+- `make index`
+- `make test`
+- `make lint`
+- `make clean`
+
+**Important decisions:**
+
+- All commands use the Python installation inside `.venv`, avoiding accidental use of system Python.
+- A stamp file tracks whether dependencies have already been installed.
+- The database and vector index are treated as build targets, so they are only rebuilt when their source files change.
+- Running `make setup` again does not unnecessarily rebuild everything.
+- `make env` does not overwrite an existing `.env` file, protecting API keys.
+- `make clean` removes generated files but keeps the virtual environment and `.env`.
+- `make help` reads descriptions from the Makefile itself.
+
+I tested the main commands, including setup, linting, testing, cleaning and checking that repeated setup did not trigger unnecessary rebuilds.
+
+---
+
+## Stage 9: Dashboard and real LLM testing
+
+I added a dashboard under `api/static/` to make the application easier to explore.
+
+It contains three main sections:
+
+1. **Overview:** Statistics and charts about the Netflix catalogue.
+2. **Ask the Catalogue:** A natural-language question interface.
+3. **Title Browser:** A searchable catalogue with filters.
+
+**Dashboard implementation:**
+
+I chose plain HTML, CSS and JavaScript instead of adding a separate frontend framework.
+
+The dashboard is served directly through FastAPI. This means the application can run from one server without a separate frontend deployment or additional CORS configuration.
+
+The dashboard uses the same public API endpoints as other clients, which also makes it useful for manually testing the API.
+
+**API changes:**
+
+I extended `/stats` with additional information:
+
+- Number of titles by rating.
+- Top genres.
+- Titles added by year.
+
+I also added a `/health` endpoint to show whether the Q&A feature is configured.
+
+These changes were covered by additional tests, bringing the total to 17.
+
+**Security considerations:**
+
+I used `textContent` instead of `innerHTML` when displaying API responses and LLM answers.
+
+This ensures that content returned by the API is displayed as text rather than being interpreted as HTML or JavaScript.
+
+Citations are displayed as clickable buttons only when their IDs exist in the verified sources list.
+
+**Dashboard testing:**
+
+I used a headless Chrome script to check that:
+
+- The page loads without JavaScript errors.
+- Example questions display answers correctly.
+- Citation buttons open the details dialog.
+- Filters and pagination work.
+- Invalid release years are blocked before sending requests.
+- Dark mode works correctly.
+
+### Testing with the real LLM
+
+I also tested the application using the real Groq model.
+
+Some example results:
+
+- An Indian comedy movie with a strong female lead returned relevant titles with citations.
+- A Shah Rukh Khan movie search returned titles that actually featured him.
+- An unrelated question about the capital of France was correctly refused.
+
+**Problems found during testing:**
+
+1. **Overly strict answers:** The model returned `NO_MATCH` for a Korean thriller series about revenge, even though relevant Korean crime thrillers existed. I adjusted the prompt to allow the closest matching titles while explaining what did not match.
+2. **Unsupported descriptions:** After this change, the model started adding plot details that were not present in the dataset. I added a rule requiring descriptions to use only facts from the catalogue. The system then returned `NO_MATCH` again for the revenge question. I kept this behaviour because avoiding invented information was more important than always producing an answer.
+3. **Markdown formatting:** The model sometimes returned bold Markdown text, which appeared as literal asterisks in the dashboard. I changed the prompt to request plain text with one title per line.
+4. **Rate limits:** Groq's free tier returned HTTP 429 when several questions were asked quickly. I added error handling to return a clearer rate-limit message instead of exposing the raw error.
+
+---
+
+## Things to understand before the interview
+
+The live interview may involve questions about specific lines of code and why they are needed.
+
+These are the areas I want to be comfortable explaining without relying on notes.
+
+### 1. Python and pandas
+
+- `dtype=str` and `keep_default_na=False` in `read_csv`.
+- Pandas string operations such as `.str`, `.where()` and `.isin()`.
+- Boolean masks and operators such as `&`, `|` and `~`.
+- `df.duplicated()` and how duplicate detection works.
+- `pd.to_datetime()` and `errors="coerce"`.
+- `@dataclass` and `field(default_factory=Counter)`.
+- Why mutable default values should be avoided.
+- `typing.Protocol` and structural typing.
+- `functools.reduce()` and set operations.
+- `zip(strict=True)`.
+- `contextlib.closing` and SQLite connection management.
+
+### 2. SQL and SQLite
+
+- Database normalisation and why separate tables are used for countries and genres.
+- Junction tables and relationships between tables.
+- `EXISTS` versus `JOIN` when filtering titles.
+- Database indexes and how they improve query performance.
+- `EXPLAIN QUERY PLAN`.
+- `COLLATE NOCASE`.
+- Parameterised SQL and SQL injection prevention.
+- `LIMIT` and `OFFSET` pagination.
+- Read-only SQLite connections.
+- `check_same_thread=False` and thread safety.
+
+### 3. FastAPI
+
+- Dependency injection using `Depends`.
+- Dependencies that use `yield`.
+- `Annotated` and `Query`.
+- Pydantic models and input validation.
+- Response models and field validators.
+- Custom exception handlers.
+- HTTP status codes and `HTTPException`.
+- FastAPI's lifespan handler and application state.
+- Difference between synchronous and asynchronous endpoints.
+- How `TestClient` works and why tests use it as a context manager.
+
+### 4. RAG and embeddings
+
+- What embeddings are and how they represent text.
+- Cosine similarity and why normalised vectors allow dot product to be used.
+- Why the same embedding model must be used for documents and queries.
+- `np.argpartition` versus `np.argsort`.
+- When document chunking is needed.
+- Bi-encoders versus cross-encoders.
+- Keyword search versus vector search.
+- Metadata filtering and hybrid retrieval.
+- Hallucinations and grounding.
+- Why prompt instructions alone cannot guarantee correct citations.
+- Temperature and system/user messages.
+- Recall@k and precision@k.
+- How the system could scale using FAISS, HNSW, IVF or pgvector.
+
+### 5. HTTP and error handling
+
+- HTTP status codes used in the project: 200, 400, 404, 502 and 503.
+- Difference between 502 and 503.
+- Exception chaining using `raise ... from exc`.
+- Why exceptions should not be silently ignored.
+- Why outbound HTTP requests need timeouts.
+
+### 6. Testing
+
+- Pytest fixtures and `tmp_path`.
+- The purpose of `conftest.py`.
+- Difference between fakes and mocks.
+- How dependency injection makes testing easier.
+- Why tests should fail when the code is deliberately broken.
+
+### 7. Makefile
+
+- Targets and prerequisites.
+- How Make decides whether a target needs rebuilding.
+- `.PHONY` targets.
+- Why Make recipes require tabs.
+- Variables such as `$@`, `$$` and `?=`.
+- Why each recipe line runs in a separate shell.
+- Why the project uses `.venv/bin/python` directly.
+
+### 8. Dashboard basics
+
+- `fetch()` and `async/await`.
+- Checking API responses using `response.ok`.
+- Sending POST requests with JSON.
+- Difference between `textContent` and `innerHTML`.
+- Preventing XSS when displaying LLM output.
+- DOM manipulation and event listeners.
+- `URLSearchParams` and `FormData`.
+- HTML dialogs and CSS variables.
+- Dark mode using `prefers-color-scheme`.
+- FastAPI `StaticFiles` and `FileResponse`.
+- Why serving the frontend and backend from the same origin avoids CORS issues.
+
+### 9. Practice for the live interview
+
+I want to practise making small changes without relying on an AI coding assistant.
+
+Some useful exercises:
+
+- Add a genre filter to `/titles` using the existing database structure.
+- Add minimum and maximum duration filters for movies.
+- Explain when an endpoint should return 404 versus an empty list.
+- Explain the candidate filtering logic in `rag/pipeline.py`.
+- Explain how vector search works in `rag/index.py`.
+- Debug a failing test by reading the traceback, reproducing the issue with a small input, fixing the problem and adding a regression test.
+
+---
+
+## Final note
+
+The main goal of this project was to build a working Netflix catalogue search and Q&A system while following the assignment's engineering standards.
+
+During development, I used AI assistance to speed up implementation, but I also tested different approaches, identified problems and refined the system based on the results.
+
+This journal records that process, including the decisions, trade-offs and areas I still need to understand better.
