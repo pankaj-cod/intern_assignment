@@ -1,0 +1,14 @@
+# Runtime
+fastapi==0.162.5
+uvicorn==0.54.0
+pydantic==2.14.4
+pandas==2.3.3
+numpy==2.2.6
+httpx==0.29.0
+python-dotenv==1.2.4
+sentence-transformers==6.3.0
+torch==2.14.1
+
+# Development
+pytest==9.2.0
+ruff==0.17.8
